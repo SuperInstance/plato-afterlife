@@ -39,7 +39,7 @@ impl Tombstone {
     }
 
     pub fn with_trust(mut self, trust: f32) -> Self {
-        self.peak_trust = trust.max(0.0).min(1.0);
+        self.peak_trust = trust.clamp(0.0, 1.0);
         self
     }
 
@@ -58,12 +58,12 @@ pub struct GhostTile {
     pub content: String,
     pub source_vessel: u32,
     pub source_name: String,
-    pub weight: f32,        // 0.0-1.0, starts at ghost_weight (0.1)
-    pub access_count: u32,  // how many times living agents accessed this
+    pub weight: f32,       // 0.0-1.0, starts at ghost_weight (0.1)
+    pub access_count: u32, // how many times living agents accessed this
     pub last_access_period: u32,
     pub created_period: u32,
     pub tags: Vec<String>,
-    pub forgotten: bool,     // weight < forget_threshold
+    pub forgotten: bool, // weight < forget_threshold
 }
 
 impl GhostTile {
@@ -114,7 +114,7 @@ impl GhostTile {
 #[derive(Debug, Clone)]
 pub struct GhostMatch {
     pub tile: GhostTile,
-    pub relevance: f32,  // 0.0-1.0 how relevant to the query
+    pub relevance: f32, // 0.0-1.0 how relevant to the query
 }
 
 // ── Afterlife ────────────────────────────────────────────
@@ -123,9 +123,9 @@ pub struct Afterlife {
     ghost_tiles: HashMap<u64, GhostTile>,
     tombstones: HashMap<u32, Tombstone>,
     next_id: u64,
-    ghost_weight: f32,      // initial weight for new ghosts
-    decay_rate: f32,         // per-period decay rate (default 0.1 = 10%)
-    forget_threshold: f32,   // weight below this = forgotten (default 0.05)
+    ghost_weight: f32,     // initial weight for new ghosts
+    decay_rate: f32,       // per-period decay rate (default 0.1 = 10%)
+    forget_threshold: f32, // weight below this = forgotten (default 0.05)
     current_period: u32,
     total_harvested: u32,
     total_resurrections: u32,
@@ -158,7 +158,8 @@ impl Afterlife {
 
     /// Bury a vessel — create tombstone and harvest lessons into ghost tiles.
     pub fn harvest(&mut self, tombstone: &Tombstone, lessons: &[String]) -> Vec<u64> {
-        self.tombstones.insert(tombstone.vessel_id, tombstone.clone());
+        self.tombstones
+            .insert(tombstone.vessel_id, tombstone.clone());
         let mut ids = Vec::new();
 
         for lesson in lessons {
@@ -226,7 +227,7 @@ impl Afterlife {
 
         let mut matches: Vec<GhostMatch> = Vec::new();
 
-        for (_id, tile) in &self.ghost_tiles {
+        for tile in self.ghost_tiles.values() {
             // Forgotten tiles can still match — with reduced relevance
             let relevance_discount = if tile.forgotten { 0.5 } else { 1.0 };
             let content_lower = tile.content.to_lowercase();
@@ -241,7 +242,9 @@ impl Afterlife {
             }
 
             // Also check tags
-            let tag_matches: u32 = tile.tags.iter()
+            let tag_matches: u32 = tile
+                .tags
+                .iter()
                 .filter(|t| query_lower.contains(t.as_str()) || t.contains(query))
                 .count() as u32;
 
@@ -262,7 +265,11 @@ impl Afterlife {
         }
 
         // Sort by relevance descending
-        matches.sort_by(|a, b| b.relevance.partial_cmp(&a.relevance).unwrap_or(std::cmp::Ordering::Equal));
+        matches.sort_by(|a, b| {
+            b.relevance
+                .partial_cmp(&a.relevance)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         // Boost matched tiles
         for m in &matches {
@@ -329,20 +336,19 @@ impl Afterlife {
 
     /// Most accessed ghost tiles (top N)
     pub fn most_accessed(&self, n: usize) -> Vec<&GhostTile> {
-        let mut tiles: Vec<&GhostTile> = self.ghost_tiles.values()
-            .filter(|t| !t.forgotten)
-            .collect();
-        tiles.sort_by(|a, b| b.access_count.cmp(&a.access_count));
+        let mut tiles: Vec<&GhostTile> =
+            self.ghost_tiles.values().filter(|t| !t.forgotten).collect();
+        tiles.sort_by_key(|tile| std::cmp::Reverse(tile.access_count));
         tiles.truncate(n);
         tiles
     }
 
     /// Average weight of active ghost tiles
     pub fn average_weight(&self) -> f32 {
-        let active: Vec<&GhostTile> = self.ghost_tiles.values()
-            .filter(|t| !t.forgotten)
-            .collect();
-        if active.is_empty() { return 0.0; }
+        let active: Vec<&GhostTile> = self.ghost_tiles.values().filter(|t| !t.forgotten).collect();
+        if active.is_empty() {
+            return 0.0;
+        }
         let sum: f32 = active.iter().map(|t| t.weight).sum();
         sum / active.len() as f32
     }
@@ -511,7 +517,11 @@ mod tests {
     fn test_most_accessed() {
         let mut afterlife = Afterlife::new();
         let tomb = sample_tombstone();
-        let lessons = vec!["CUDA alloc".to_string(), "VRAM memory".to_string(), "something else".to_string()];
+        let lessons = vec![
+            "CUDA alloc".to_string(),
+            "VRAM memory".to_string(),
+            "something else".to_string(),
+        ];
         afterlife.harvest(&tomb, &lessons);
 
         // Access "CUDA alloc" many times (exact match = higher relevance)

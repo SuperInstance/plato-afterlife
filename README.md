@@ -19,7 +19,7 @@ Queries match whole words of the content, and tags. Ghosts start at weight 0.1.
 
 ```toml
 [dependencies]
-plato-afterlife = "0.2"
+plato-afterlife = "0.3"
 ```
 
 ## Part of the Cocapn Fleet

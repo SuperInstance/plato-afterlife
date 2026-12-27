@@ -1,7 +1,7 @@
 [package]
 license = "MIT"
 name = "plato-afterlife"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 exclude = ["AGENT.md", "CLAUDE.md", "memory/", "target/"]
 description = "Ghost tile afterlife — dead agents live on through decaying knowledge tiles"

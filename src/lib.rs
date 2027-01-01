@@ -4,7 +4,7 @@
 //! low initial weight, decay over time, but boost when relevant to
 //! living agents' queries.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // ── Tombstone ────────────────────────────────────────────
 
@@ -89,9 +89,14 @@ impl GhostTile {
 
     /// Apply decay — weight decreases if not accessed this period
     pub fn decay(&mut self, current_period: u32, decay_rate: f32) {
+        self.decay_below(current_period, decay_rate, 0.05);
+    }
+
+    /// Like [`Self::decay`], with a chosen weight below which it is forgotten.
+    pub fn decay_below(&mut self, current_period: u32, decay_rate: f32, forget_threshold: f32) {
         if current_period > self.last_access_period {
             self.weight *= 1.0 - decay_rate;
-            if self.weight < 0.05 {
+            if self.weight < forget_threshold {
                 self.forgotten = true;
             }
         }
@@ -99,11 +104,16 @@ impl GhostTile {
 
     /// Boost weight based on relevance to a living agent's query
     pub fn boost(&mut self, relevance: f32, current_period: u32) {
+        self.boost_above(relevance, current_period, 0.05);
+    }
+
+    /// Like [`Self::boost`], reviving the tile once it reaches `forget_threshold`.
+    pub fn boost_above(&mut self, relevance: f32, current_period: u32, forget_threshold: f32) {
         let boost = (relevance * 0.1).max(0.06); // min boost = 0.06 (enough to resurrect from 0.05)
         self.weight = (self.weight + boost).min(1.0);
         self.access_count += 1;
         self.last_access_period = current_period;
-        if self.weight >= 0.05 {
+        if self.weight >= forget_threshold {
             self.forgotten = false; // resurrection
         }
     }
@@ -146,11 +156,13 @@ impl Afterlife {
         }
     }
 
+    /// A setting that is not a number between 0 and 1 keeps its default.
     pub fn with_config(ghost_weight: f32, decay_rate: f32, forget_threshold: f32) -> Self {
         let mut a = Self::new();
-        a.ghost_weight = ghost_weight;
-        a.decay_rate = decay_rate;
-        a.forget_threshold = forget_threshold;
+        let unit = |x: f32, default: f32| if (0.0..=1.0).contains(&x) { x } else { default };
+        a.ghost_weight = unit(ghost_weight, a.ghost_weight);
+        a.decay_rate = unit(decay_rate, a.decay_rate);
+        a.forget_threshold = unit(forget_threshold, a.forget_threshold);
         a
     }
 
@@ -202,11 +214,8 @@ impl Afterlife {
 
         for tile in self.ghost_tiles.values_mut() {
             if !tile.forgotten {
-                let was_forgotten = tile.forgotten;
-                tile.decay(self.current_period, self.decay_rate);
-                if !was_forgotten {
-                    decayed += 1;
-                }
+                tile.decay_below(self.current_period, self.decay_rate, self.forget_threshold);
+                decayed += 1;
                 if tile.forgotten {
                     forgotten += 1;
                 }
@@ -222,41 +231,47 @@ impl Afterlife {
     /// Returns matches sorted by relevance (highest first).
     /// Also boosts matched tiles' weight.
     pub fn query(&mut self, query: &str, min_relevance: f32) -> Vec<GhostMatch> {
+        let words = |text: &str| -> Vec<String> {
+            text.to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+        let query_words = words(query);
         let query_lower = query.to_lowercase();
-        let query_words: Vec<&str> = query_lower.split_whitespace().collect();
+        let query_tokens: Vec<&str> = query_lower.split_whitespace().collect();
 
         let mut matches: Vec<GhostMatch> = Vec::new();
 
         for tile in self.ghost_tiles.values() {
             // Forgotten tiles can still match — with reduced relevance
             let relevance_discount = if tile.forgotten { 0.5 } else { 1.0 };
-            let content_lower = tile.content.to_lowercase();
-            let mut matching_words = 0;
-            let mut total_words = 0;
+            let content_words: HashSet<String> = words(&tile.content).into_iter().collect();
+            let matching_words = query_words
+                .iter()
+                .filter(|w| content_words.contains(*w))
+                .count();
 
-            for word in &query_words {
-                total_words += 1;
-                if content_lower.contains(word) {
-                    matching_words += 1;
-                }
-            }
-
-            // Also check tags
-            let tag_matches: u32 = tile
+            // A tag matches a query word equal to it, or to its value.
+            let tag_matches = tile
                 .tags
                 .iter()
-                .filter(|t| query_lower.contains(t.as_str()) || t.contains(query))
-                .count() as u32;
+                .map(|t| t.to_lowercase())
+                .filter(|t| {
+                    let value = t.split_once(':').map_or(t.as_str(), |(_, v)| v);
+                    query_tokens.contains(&t.as_str()) || query_tokens.contains(&value)
+                })
+                .count();
 
-            let relevance = if total_words > 0 {
-                let word_score = matching_words as f32 / total_words as f32;
-                let tag_score = tag_matches as f32 * 0.2;
-                (word_score + tag_score).min(1.0)
-            } else {
+            let word_score = if query_words.is_empty() {
                 0.0
+            } else {
+                matching_words as f32 / query_words.len() as f32
             };
+            let relevance = (word_score + tag_matches as f32 * 0.2).min(1.0);
 
-            if relevance * relevance_discount >= min_relevance {
+            if relevance > 0.0 && relevance * relevance_discount >= min_relevance {
                 matches.push(GhostMatch {
                     tile: tile.clone(),
                     relevance,
@@ -264,18 +279,18 @@ impl Afterlife {
             }
         }
 
-        // Sort by relevance descending
+        // Sort by relevance descending, then oldest first
         matches.sort_by(|a, b| {
             b.relevance
-                .partial_cmp(&a.relevance)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .total_cmp(&a.relevance)
+                .then_with(|| a.tile.id.cmp(&b.tile.id))
         });
 
         // Boost matched tiles
         for m in &matches {
             if let Some(tile) = self.ghost_tiles.get_mut(&m.tile.id) {
                 let was_forgotten = tile.forgotten;
-                tile.boost(m.relevance, self.current_period);
+                tile.boost_above(m.relevance, self.current_period, self.forget_threshold);
                 if was_forgotten && !tile.forgotten {
                     self.total_resurrections += 1;
                 }
@@ -338,7 +353,7 @@ impl Afterlife {
     pub fn most_accessed(&self, n: usize) -> Vec<&GhostTile> {
         let mut tiles: Vec<&GhostTile> =
             self.ghost_tiles.values().filter(|t| !t.forgotten).collect();
-        tiles.sort_by_key(|tile| std::cmp::Reverse(tile.access_count));
+        tiles.sort_by_key(|tile| (std::cmp::Reverse(tile.access_count), tile.id));
         tiles.truncate(n);
         tiles
     }

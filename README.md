@@ -10,14 +10,16 @@ When an agent is decommissioned, its knowledge shouldn't die. Plato Afterlife pr
 
 - **Ghost Tiles** — Preserve decommissioned agent knowledge
 - **Decay Function** — Confidence decreases over time
-- **Reinforcement** — Living agents can refresh ghost tiles
-- **Reanimation** — New agents can adopt ghost knowledge
+- **Reinforcement** — A query that matches a ghost tile raises its weight
+- **Reanimation** — A matching query can bring a forgotten tile back
+
+Queries match whole words of the content, and tags. Ghosts start at weight 0.1.
 
 ## Installation
 
 ```toml
 [dependencies]
-plato-afterlife = "0.1.0"
+plato-afterlife = "0.3"
 ```
 
 ## Part of the Cocapn Fleet
